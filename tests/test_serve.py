@@ -103,7 +103,7 @@ class CommandLineTests(unittest.TestCase):
         for args, selected in (([], "timesfm-3.0"), (["--model", "timesfm-3.0"], "timesfm-3.0"),
                                (["--model", "timestral-209m"], "timestral-209m"),
                                (["--model", "kumo-forecast"], "kumo-forecast")):
-            with self.subTest(args=args), patch("model.load_engine") as loader, patch(
+            with self.subTest(args=args), patch("model_registry.load_engine") as loader, patch(
                 "serve.create_app", return_value="app"
             ) as factory, patch("uvicorn.run") as run, patch.dict(os.environ, {}, clear=True):
                 main(args)
@@ -115,7 +115,7 @@ class CommandLineTests(unittest.TestCase):
         import contextlib
         import io
 
-        with patch("model.load_engine") as loader, contextlib.redirect_stderr(io.StringIO()):
+        with patch("model_registry.load_engine") as loader, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as exc:
                 main(["--model", "other"])
         self.assertEqual(exc.exception.code, 2)

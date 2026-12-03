@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kumo_anomaly import ReconstructionEngine
-from model import load_engine
+from model_registry import load_engine
 from udf import evaluate
 
 

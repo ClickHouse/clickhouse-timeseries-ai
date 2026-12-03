@@ -24,13 +24,8 @@ def load_engine(model_name="timesfm-3.0"):
 
     device = os.environ.get(prefix + "_DEVICE", "cpu")
     if model_name == "kumo-forecast":
-        from huggingface_hub import snapshot_download
-        from kumo_forecast import load_kumo_forecast
-
-        directory = snapshot_download("nvidia/Kumo-Forecast", revision=revision,
-                                      allow_patterns=["run8_best_model_cr.pt", "standardizer.pkl"])
-        model = load_kumo_forecast(repo_id=directory, device=device, local_files_only=True)
-        return Engine(KumoModel(model), revision, model_name)
+        from nvidia_forecast import KumoModel
+        return Engine(KumoModel.load(revision, device), revision, model_name)
 
     if model_name == "timestral-209m":
         from timestral import TimestralForecaster
@@ -49,14 +44,6 @@ def load_engine(model_name="timesfm-3.0"):
         device=device,
     )
     return Engine(TimesFMModel(TimesFM3Evaluator(config)), revision)
-
-
-class KumoModel:
-    def __init__(self, forecaster):
-        self.forecaster = forecaster
-
-    def predict(self, item, horizon):
-        return {"expected": self.forecaster.forecast(item["targets"], h=horizon).tolist()}
 
 
 class TimesFMModel:

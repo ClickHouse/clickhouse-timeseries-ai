@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from engine import Engine
-from model import TimesFMModel, TimestralModel, load_engine
+from model_registry import TimesFMModel, TimestralModel, load_engine
 
 
 class ModelTests(unittest.TestCase):

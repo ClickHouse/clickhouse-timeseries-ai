@@ -12,11 +12,6 @@ dependencies = [
   "uvicorn>=0.34,<1",
 ]
 
-[project.optional-dependencies]
-kumo = [
-    "timecopilot-kumo-forecast==0.1.0",
-]
-
 [dependency-groups]
 dev = ["httpx>=0.28,<1"]
 

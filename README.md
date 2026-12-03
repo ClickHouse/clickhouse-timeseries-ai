@@ -76,7 +76,10 @@ docker compose exec -T clickhouse clickhouse-client --query \
 The same `aiForecast(values, horizon)` call works on all three backends. Select
 `p.expected` for the native point forecast from Kumo or the median from TimesFM/Timestral. Kumo uses
 the [pinned NVIDIA checkpoint](https://huggingface.co/nvidia/Kumo-Forecast/tree/402caa11b7ff585141e912c6743026141f648892)
-and bundled standardizer via the optional [TimeCopilot inference package](https://pypi.org/project/timecopilot-kumo-forecast/0.1.0/).
+and bundled standardizer with the [official NVIDIA Kumo-TS SDK](https://github.com/NVIDIA/Kumo-TS/tree/ad459475d1302fc8365e7117e39837a8ecb6a7e3/Kumo-Forecast).
+Its MOMENT encoder uses only the pinned `AutonLab/MOMENT-1-large` architecture config;
+all weights (including the encoder) are loaded strictly from NVIDIA's checkpoint.
+The two Kumo SDKs run in separate Python 3.12 environments because both install a top-level `sdk` package.
 This is direct inference without DARR retrieval: shorter histories are left-padded and masked,
 longer ones use their latest 512 steps, and horizons over 72 roll forward using predictions.
 No native intervals, covariates, joint multivariate forecasts, or anomaly scoring are exposed
@@ -142,7 +145,7 @@ history, then compares the forecasts with actual values. It does not train a mod
 | File | Purpose |
 |---|---|
 | `compose.yaml` | CPU model service, ClickHouse, health checks, and persistent volumes |
-| `server/model.py` | Pinned model adapters and output mapping |
+| `server/model_registry.py` | Pinned model selection and forecast adapters |
 | `server/engine.py` | Input bounds, forecasts, causal scoring, and usage counts |
 | `server/serve.py` | Bearer authentication, body limit, and one active request |
 | `clickhouse/udf.py` | JSONEachRow HTTP client and named tuple output |
@@ -334,7 +337,7 @@ For Kumo on the host, set `TIMESERIES_API_KEY` as above and run:
 
 ```sh
 export KUMO_REVISION=402caa11b7ff585141e912c6743026141f648892
-uv run --frozen --extra kumo python server/serve.py --model kumo-forecast
+uv run --project server/kumo_forecast_runtime --python 3.12 --frozen python server/serve.py --model kumo-forecast
 ```
 
 `KUMO_DEVICE` defaults to `cpu`. Only select a trusted Kumo revision: the loader
