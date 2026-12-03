@@ -80,8 +80,7 @@ and bundled standardizer via the optional [TimeCopilot inference package](https:
 This is direct inference without DARR retrieval: shorter histories are left-padded and masked,
 longer ones use their latest 512 steps, and horizons over 72 roll forward using predictions.
 No native intervals, covariates, joint multivariate forecasts, or anomaly scoring are exposed
-for Kumo-Forecast. See the
-[M5 forecast comparison](examples/m5/README.md) for measured accuracy and reproduction steps.
+for Kumo-Forecast.
 
 ### Kumo-Anomaly: score an observed window
 
