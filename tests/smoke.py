@@ -28,7 +28,26 @@ def request(operation, **fields):
     return result
 
 
+if model == "kumo-anomaly":
+    series = [math.sin(i / 5) for i in range(100)]
+    series[75] = 12.
+    targets = [series, [2 * x for x in series]]
+    result = evaluate({"targets": targets, "options": "{}"}, "anomalies-multivariate", endpoint, key)
+    assert len(result) == len(series) and all(math.isfinite(p['anomaly_score']) for p in result)
+    assert all(p['expected'] is None and p['lower_bound'] is None and p['upper_bound'] is None for p in result)
+    print("joint reconstruction scores OK")
+    raise SystemExit(0)
+
 forecast = request("forecast", horizon=4, inputs=[{"targets": [values]}])
+points = forecast["predictions"][0]["expected"][0]
+assert len(points) == 4 and all(map(math.isfinite, points))
+if model == "kumo-forecast":
+    assert forecast["interval_quantiles"] == []
+    udf_result = evaluate({"values": values, "horizon": 4}, "forecast", endpoint, key)
+    assert udf_result == [dict(expected=p, lower_bound=None, upper_bound=None, quantiles=[]) for p in points]
+    print("point forecast executable UDF client OK")
+    raise SystemExit(0)
+
 assert len(forecast["predictions"][0]["expected"][0]) == 4
 levels = forecast["predictions"][0]["quantile_levels"]
 assert all(q in levels for q in (0.1, 0.5, 0.9))

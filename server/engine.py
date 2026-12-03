@@ -60,9 +60,11 @@ def validate(body, operation, model_name=MODEL):
         size = len(targets[0])
         integer(size, "history length", 8, MAX_POINTS)
         past = matrix(item.get("past_covariates", []), "past_covariates", size)
-        future_size = size + horizon if operation == "forecast" else size
+        future_size = size if operation == "anomalies" else size + horizon
         future = matrix(item.get("future_covariates", []), "future_covariates", future_size)
         channels = len(targets) + len(past) + len(future)
+        if model_name == "kumo-forecast" and channels != 1:
+            raise ValueError("kumo-forecast requires one target and no covariates per input")
         if channels > MAX_CHANNELS:
             raise ValueError(f"at most {MAX_CHANNELS} total channels per input")
         item_values = sum(len(c) for c in targets + past + future)
@@ -126,15 +128,25 @@ class Engine:
     def run(self, body, operation):
         if operation not in ("forecast", "anomalies"):
             raise ValueError("unknown operation")
+        point_only = self.model_name == "kumo-forecast"
+        if point_only and operation == "anomalies":
+            raise ValueError("kumo-forecast does not support anomaly scoring")
         inputs, horizon, warmup, last, threshold = validate(body, operation, self.model_name)
         predictions = []
         calls = input_values = output_values = 0
         for item in inputs:
             targets = item["targets"]
             channels, size = len(targets), len(targets[0])
-            if operation == "forecast":
+            if operation != "anomalies":
                 result = self.model.predict(item, horizon)
-                check_prediction(result, channels, horizon, require_quantiles=True)
+                if point_only:
+                    values = result["expected"]
+                    if len(values) != 1 or len(values[0]) != horizon or not all(map(math.isfinite, values[0])):
+                        raise RuntimeError("model returned an invalid point forecast")
+                    result.update(lower_bound=[[None] * horizon], upper_bound=[[None] * horizon],
+                                  quantile_levels=[], quantiles=[[[] for _ in range(horizon)]])
+                else:
+                    check_prediction(result, channels, horizon, require_quantiles=True)
                 calls += 1
                 input_values += sum(len(c) for c in targets + item.get("past_covariates", []) + item.get("future_covariates", []))
                 output_values += channels * horizon
@@ -170,7 +182,7 @@ class Engine:
             "model": self.model_name,
             "model_revision": self.revision,
             "operation": operation,
-            "interval_quantiles": [0.1, 0.9],
+            "interval_quantiles": [] if point_only else [0.1, 0.9],
             "predictions": predictions,
             "usage": {"model_calls": calls, "input_values": input_values, "output_values": output_values},
         }

@@ -5,18 +5,28 @@ import re
 
 from engine import Engine
 
-MODEL_NAMES = ("timesfm-3.0", "timestral-209m")
+PREFIXES = {"timesfm-3.0": "TIMESFM", "timestral-209m": "TIMESTRAL", "kumo-forecast": "KUMO",
+            "kumo-anomaly": "KUMO_ANOMALY"}
+MODEL_NAMES = tuple(PREFIXES)
 
 
 def load_engine(model_name="timesfm-3.0"):
     if model_name not in MODEL_NAMES:
         raise ValueError("unsupported model")
-    prefix = "TIMESFM" if model_name == "timesfm-3.0" else "TIMESTRAL"
+    prefix = PREFIXES[model_name]
     revision = os.environ.get(prefix + "_REVISION", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError(f"{prefix}_REVISION must pin a 40-character Hugging Face commit SHA")
 
+    if model_name == "kumo-anomaly":
+        from kumo_anomaly import ReconstructionEngine
+        return ReconstructionEngine.load(revision)
+
     device = os.environ.get(prefix + "_DEVICE", "cpu")
+    if model_name == "kumo-forecast":
+        from nvidia_forecast import KumoModel
+        return Engine(KumoModel.load(revision, device), revision, model_name)
+
     if model_name == "timestral-209m":
         from timestral import TimestralForecaster
 
