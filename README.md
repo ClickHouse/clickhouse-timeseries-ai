@@ -3,7 +3,8 @@
 Run TimesFM 3.0 or Timestral-209M locally and call it from ClickHouse SQL for zero-shot forecasting,
 multivariate forecasting, and historical anomaly detection. No per-series training,
 cloud account, internal gateway, or hosted inference service is required.
-NVIDIA Kumo-Forecast is also available for univariate point forecasts.
+NVIDIA Kumo-Forecast is also available for univariate point forecasts, and
+Kumo-Anomaly for retrospective anomaly detection across one or more signals.
 
 This is a local evaluation demo, not a production service. Google's downloaded
 TimesFM 3.0 weights have **non-commercial, non-production restrictions**. Read the [checkpoint license](https://huggingface.co/google/timesfm-3.0-pytorch/blob/43046b85ec22d584a13f8098c2ed39c889e129c2/LICENSE) before downloading or using them.
@@ -44,7 +45,7 @@ Or send SQL over HTTP:
 curl --fail-with-body -sS http://127.0.0.1:8125/ --data-binary @examples/forecast.sql
 ```
 
-All three executable UDFs and both SQL selection helpers are registered on first
+All four executable UDFs and both SQL selection helpers are registered on first
 startup. You do not need to create them manually. Inputs in these examples are synthetic, and inference
 results come from the real pretrained model, not stored outputs.
 
@@ -79,8 +80,51 @@ and bundled standardizer via the optional [TimeCopilot inference package](https:
 This is direct inference without DARR retrieval: shorter histories are left-padded and masked,
 longer ones use their latest 512 steps, and horizons over 72 roll forward using predictions.
 No native intervals, covariates, joint multivariate forecasts, or anomaly scoring are exposed
-for Kumo. See the
+for Kumo-Forecast. See the
 [M5 forecast comparison](examples/m5/README.md) for measured accuracy and reproduction steps.
+
+### Kumo-Anomaly: score an observed window
+
+```sh
+TIMESERIES_MODEL=kumo-anomaly docker compose up --build -d --wait --wait-timeout 1200
+docker compose exec -T clickhouse clickhouse-client --multiquery < examples/kumo_anomalies.sql
+```
+
+Use `aiDetectAnomalies(values, '{}')` for one signal, or
+`aiDetectAnomaliesMultivariate([signal_a, signal_b], '{}')` for a joint score.
+Both return one tuple per timestamp, **not one score per input channel**.
+`anomaly_score` is the SDK's reconstruction MAE in preprocessed space;
+`is_anomaly` is the SDK's adaptive decision. `expected`, `lower_bound`, and
+`upper_bound` are NULL because no forecast was made. The detector can use later
+observations in the submitted window. Don't interpret the result as a causal
+alert replay or compare its score magnitude with the forecast-based scorer.
+
+This backend accepts one window per request, 1–8 aligned numeric signals and
+100–500 observations per signal. The only option is `threshold_strategy`:
+`"scs"` (default) or `"macs"`. Forecast horizons, warmup, scalar thresholds,
+covariates and `score_last_n` are rejected. Use a short window first on CPU.
+The demo fixes diffusion sampling at three draws to bound inference cost; this
+is not the upstream default of 15. No model fitting or threshold tuning was done.
+
+For HTTP, use `POST /v1/timeseries/anomalies` with `model: "kumo-anomaly"`,
+`inputs: [{"targets": [signal_a, signal_b]}]` (substitute arrays for the signals),
+and an optional top-level `threshold_strategy`. The response identifies
+`scoring_method: "reconstruction_mae"`; score and flag arrays are `[1][steps]`.
+This model does not serve `/forecast`. The original TimesFM/Timestral scorer
+and its options are unchanged.
+
+The [NVIDIA SDK](https://github.com/NVIDIA/Kumo-TS/tree/ad459475d1302fc8365e7117e39837a8ecb6a7e3/Kumo-Anomaly)
+requires a separate Python 3.12 environment due to NumPy and Hugging Face Hub
+version constraints. Compose selects it automatically. The checkpoint and YAML
+are fetched at startup from the same [pinned revision](https://huggingface.co/nvidia/Kumo-Anomaly/tree/5724bc9d0459c1cc8b114a67288925298ed380c8);
+the SDK loads the weights during each detection request. Only use trusted
+checkpoint revisions: the upstream loader uses pickle. To run it on the host:
+
+```sh
+export TIMESERIES_API_KEY=local-evaluation-only
+export KUMO_ANOMALY_REVISION=5724bc9d0459c1cc8b114a67288925298ed380c8
+uv run --project server/kumo_anomaly_runtime --python 3.12 --frozen python server/serve.py --model kumo-anomaly
+```
 
 ## How it works
 
@@ -113,6 +157,7 @@ history, then compares the forecasts with actual values. It does not train a mod
 aiForecast(values, horizon)
 aiForecastMultivariate(targets, horizon, past_covariates, future_covariates)
 aiDetectAnomalies(values, options_json)
+aiDetectAnomaliesMultivariate(targets, options_json)  -- Kumo-Anomaly only
 ```
 
 `values` is `Array(Float64)`; `horizon` is `UInt32`. Forecast output is an array
@@ -144,7 +189,7 @@ one forecast array per target. For no covariates, use
 
 Anomaly output is aligned to the input history and contains
 `(expected, lower_bound, upper_bound, anomaly_score, is_anomaly)`. Options are a JSON
-string; use `'{}'` for defaults:
+string; use `'{}'` for defaults. For TimesFM and Timestral the options are:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -197,8 +242,8 @@ curl --fail-with-body -sS http://127.0.0.1:8091/v1/timeseries/forecast \
 
 Each `inputs` entry has `targets` shaped `[target][history_step]`, plus optional
 `past_covariates` and `future_covariates`. The required `model` field must match
-the server's startup selection: `"timesfm-3.0"`, `"timestral-209m"`, or `"kumo-forecast"`.
-Kumo accepts one target per input and no covariates on `/forecast`. It returns
+the server's startup selection: `"timesfm-3.0"`, `"timestral-209m"`, `"kumo-forecast"`, or `"kumo-anomaly"`.
+Kumo-Forecast accepts one target per input and no covariates on `/forecast`. It returns
 the same prediction fields, with `null` bounds and an empty quantile vector at each step;
 `quantile_levels` and `interval_quantiles` are empty arrays.
 For the Timestral server, replace the model value in `examples/forecast.json` when making
@@ -332,8 +377,8 @@ docker compose exec -T clickhouse clickhouse-client --multiquery < tests/smoke.s
 docker compose exec -T -e TIMESERIES_CLICKHOUSE_URL=http://127.0.0.1:8123 clickhouse python3 - < tests/check_helpers.py
 ```
 
-The SQL smoke is for TimesFM and Timestral; on Kumo, use the Python smoke or the
-`aiForecast` query above. The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
+The SQL smoke is for TimesFM and Timestral; on either Kumo model use the Python
+smoke or the corresponding SQL example above. The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
 and interval selection, multivariate
 forecasts with covariates, trailing anomaly scoring, historical scoring, and
 anomaly scoring with past-only and known-future features.

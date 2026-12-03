@@ -5,7 +5,8 @@ import re
 
 from engine import Engine
 
-PREFIXES = {"timesfm-3.0": "TIMESFM", "timestral-209m": "TIMESTRAL", "kumo-forecast": "KUMO"}
+PREFIXES = {"timesfm-3.0": "TIMESFM", "timestral-209m": "TIMESTRAL", "kumo-forecast": "KUMO",
+            "kumo-anomaly": "KUMO_ANOMALY"}
 MODEL_NAMES = tuple(PREFIXES)
 
 
@@ -16,6 +17,10 @@ def load_engine(model_name="timesfm-3.0"):
     revision = os.environ.get(prefix + "_REVISION", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError(f"{prefix}_REVISION must pin a 40-character Hugging Face commit SHA")
+
+    if model_name == "kumo-anomaly":
+        from kumo_anomaly import ReconstructionEngine
+        return ReconstructionEngine.load(revision)
 
     device = os.environ.get(prefix + "_DEVICE", "cpu")
     if model_name == "kumo-forecast":
