@@ -5,18 +5,28 @@ import re
 
 from engine import Engine
 
-MODEL_NAMES = ("timesfm-3.0", "timestral-209m")
+PREFIXES = {"timesfm-3.0": "TIMESFM", "timestral-209m": "TIMESTRAL", "kumo-forecast": "KUMO"}
+MODEL_NAMES = tuple(PREFIXES)
 
 
 def load_engine(model_name="timesfm-3.0"):
     if model_name not in MODEL_NAMES:
         raise ValueError("unsupported model")
-    prefix = "TIMESFM" if model_name == "timesfm-3.0" else "TIMESTRAL"
+    prefix = PREFIXES[model_name]
     revision = os.environ.get(prefix + "_REVISION", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError(f"{prefix}_REVISION must pin a 40-character Hugging Face commit SHA")
 
     device = os.environ.get(prefix + "_DEVICE", "cpu")
+    if model_name == "kumo-forecast":
+        from huggingface_hub import snapshot_download
+        from kumo_forecast import load_kumo_forecast
+
+        directory = snapshot_download("nvidia/Kumo-Forecast", revision=revision,
+                                      allow_patterns=["run8_best_model_cr.pt", "standardizer.pkl"])
+        model = load_kumo_forecast(repo_id=directory, device=device, local_files_only=True)
+        return Engine(KumoModel(model), revision, model_name)
+
     if model_name == "timestral-209m":
         from timestral import TimestralForecaster
 
@@ -34,6 +44,14 @@ def load_engine(model_name="timesfm-3.0"):
         device=device,
     )
     return Engine(TimesFMModel(TimesFM3Evaluator(config)), revision)
+
+
+class KumoModel:
+    def __init__(self, forecaster):
+        self.forecaster = forecaster
+
+    def predict(self, item, horizon):
+        return {"expected": self.forecaster.forecast(item["targets"], h=horizon).tolist()}
 
 
 class TimesFMModel:

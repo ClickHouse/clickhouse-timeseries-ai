@@ -3,6 +3,7 @@
 Run TimesFM 3.0 or Timestral-209M locally and call it from ClickHouse SQL for zero-shot forecasting,
 multivariate forecasting, and historical anomaly detection. No per-series training,
 cloud account, internal gateway, or hosted inference service is required.
+NVIDIA Kumo-Forecast is also available for univariate point forecasts.
 
 This is a local evaluation demo, not a production service. Google's downloaded
 TimesFM 3.0 weights have **non-commercial, non-production restrictions**. Read the [checkpoint license](https://huggingface.co/google/timesfm-3.0-pytorch/blob/43046b85ec22d584a13f8098c2ed39c889e129c2/LICENSE) before downloading or using them.
@@ -63,27 +64,45 @@ recreate the services with the same command. Cached weights for both models are
 retained. SQL function names, arguments, output tuple types, and anomaly options
 do not change; there is no per-query model selection or trailing params argument.
 
+For a Kumo point forecast:
+
+```sh
+TIMESERIES_MODEL=kumo-forecast docker compose up --build -d --wait --wait-timeout 1200
+docker compose exec -T clickhouse clickhouse-client --query \
+  'SELECT arrayMap(p -> p.expected, aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)))'
+```
+
+The same `aiForecast(values, horizon)` call works on all three backends. Select
+`p.expected` for the native point forecast from Kumo or the median from TimesFM/Timestral. Kumo uses
+the [pinned NVIDIA checkpoint](https://huggingface.co/nvidia/Kumo-Forecast/tree/402caa11b7ff585141e912c6743026141f648892)
+and bundled standardizer via the optional [TimeCopilot inference package](https://pypi.org/project/timecopilot-kumo-forecast/0.1.0/).
+This is direct inference without DARR retrieval: shorter histories are left-padded and masked,
+longer ones use their latest 512 steps, and horizons over 72 roll forward using predictions.
+No native intervals, covariates, joint multivariate forecasts, or anomaly scoring are exposed
+for Kumo. See the
+[M5 forecast comparison](examples/m5/README.md) for measured accuracy and reproduction steps.
+
 ## How it works
 
 ```text
 ClickHouse SQL → Python executable UDF → local HTTP service → selected model
-              ← typed arrays/tuples   ← JSON predictions   ← quantiles
+              ← typed arrays/tuples   ← JSON predictions   ← model output
 ```
 
 SQL constructs ordered numerical arrays. The UDF sends one HTTP request per row.
-The HTTP service validates inputs, runs the model, and returns all native
-quantiles, along with median and q10/q90 convenience fields. Historical scoring
+The HTTP service validates inputs, runs the model, and returns point forecasts
+and any native quantiles. Historical scoring with TimesFM or Timestral
 forecasts held-out observations from earlier
 history, then compares the forecasts with actual values. It does not train a model.
 
 | File | Purpose |
 |---|---|
 | `compose.yaml` | CPU model service, ClickHouse, health checks, and persistent volumes |
-| `server/model.py` | Pinned TimesFM and Timestral adapters and quantile mapping |
+| `server/model.py` | Pinned model adapters and output mapping |
 | `server/engine.py` | Input bounds, forecasts, causal scoring, and usage counts |
 | `server/serve.py` | Bearer authentication, body limit, and one active request |
 | `clickhouse/udf.py` | JSONEachRow HTTP client and named tuple output |
-| `clickhouse/functions.xml` | Three executable UDF definitions |
+| `clickhouse/functions.xml` | Executable UDF definitions |
 | `clickhouse/helpers.sql` | SQL-only native quantile and interval selection |
 | `examples/` | SQL and HTTP requests using synthetic data |
 | `tests/` | Unit tests, HTTP smoke, and SQL assertions |
@@ -102,6 +121,9 @@ future step. `quantiles` is `Array(Tuple(level Float64, value Float64))` and con
 all native levels returned by the same model call: nine levels (q10 through q90)
 for TimesFM, or 21 for Timestral (q1, q5, q10 through q90 in steps of five, q95, q99).
 The convenience fields remain the median and q10/q90 for either model.
+For Kumo, `expected` is the point forecast, both bounds are `NULL`, and `quantiles` is empty.
+**Type change:** `aiForecast` now declares both bounds as `Nullable(Float64)` for all backends.
+The arguments, `expected Float64`, quantile array type, and `aiForecastMultivariate` signature are unchanged.
 
 Given one forecast step `point`, `aiForecastQuantile(point, 0.8)` selects q80.
 `aiForecastInterval(point, 0.6)` returns named q20/q80 bounds for a nominal 60%
@@ -159,7 +181,7 @@ query instead of returning apparently normal scores.
 
 ## HTTP API
 
-The model service listens on `http://127.0.0.1:8091`. Both routes require a bearer key:
+The model service listens on `http://127.0.0.1:8091`. All inference routes require a bearer key:
 
 ```text
 POST /v1/timeseries/forecast
@@ -175,13 +197,16 @@ curl --fail-with-body -sS http://127.0.0.1:8091/v1/timeseries/forecast \
 
 Each `inputs` entry has `targets` shaped `[target][history_step]`, plus optional
 `past_covariates` and `future_covariates`. The required `model` field must match
-the server's startup selection: `"timesfm-3.0"` or `"timestral-209m"`. For the
-Timestral server, replace the model value in `examples/forecast.json` when making
+the server's startup selection: `"timesfm-3.0"`, `"timestral-209m"`, or `"kumo-forecast"`.
+Kumo accepts one target per input and no covariates on `/forecast`. It returns
+the same prediction fields, with `null` bounds and an empty quantile vector at each step;
+`quantile_levels` and `interval_quantiles` are empty arrays.
+For the Timestral server, replace the model value in `examples/forecast.json` when making
 a direct HTTP request. The other request and response fields are unchanged.
 For anomaly requests, known-future covariates cover the submitted history only.
 Scoring options (`score_last_n`, `warmup`, `horizon`, and `threshold`) use the
 same names as the SQL JSON options and go at the request top level. Covariates
-belong inside each `inputs` entry. The median and convenience bounds are
+belong inside each `inputs` entry. The point forecast and bounds are
 `[target][step]` matrices.
 Forecast predictions also include `quantile_levels` and a numeric `quantiles`
 array shaped `[target][step][quantile]`. Anomaly predictions retain their original
@@ -258,7 +283,17 @@ Use `--model timesfm-3.0` to select TimesFM explicitly, or `--help` to list
 choices. The host server selects its model only through this argument; it does
 not read `TIMESERIES_MODEL`. Set `TIMESERIES_MODEL` to the matching name in any
 separately launched UDF client or smoke-test process. `TIMESFM_DEVICE` and
-`TIMESTRAL_DEVICE` configure their respective host adapters; Compose pins both to CPU.
+`TIMESTRAL_DEVICE` configure their respective host adapters; Compose pins all three to CPU.
+
+For Kumo on the host, set `TIMESERIES_API_KEY` as above and run:
+
+```sh
+export KUMO_REVISION=402caa11b7ff585141e912c6743026141f648892
+uv run --frozen --extra kumo python server/serve.py --model kumo-forecast
+```
+
+`KUMO_DEVICE` defaults to `cpu`. Only select a trusted Kumo revision: the loader
+reads a serialized `standardizer.pkl` from the same pinned snapshot as the weights.
 
 This starts the model server only, on loopback port 8091. It does not start or
 reconfigure ClickHouse. The default Compose path runs both components together.
@@ -297,7 +332,8 @@ docker compose exec -T clickhouse clickhouse-client --multiquery < tests/smoke.s
 docker compose exec -T -e TIMESERIES_CLICKHOUSE_URL=http://127.0.0.1:8123 clickhouse python3 - < tests/check_helpers.py
 ```
 
-The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
+The SQL smoke is for TimesFM and Timestral; on Kumo, use the Python smoke or the
+`aiForecast` query above. The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
 and interval selection, multivariate
 forecasts with covariates, trailing anomaly scoring, historical scoring, and
 anomaly scoring with past-only and known-future features.

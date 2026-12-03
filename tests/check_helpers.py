@@ -53,3 +53,14 @@ except urllib.error.HTTPError as exc:
 else:
     raise AssertionError("SQL helper interpolated unavailable Timestral quantiles")
 print("SQL quantile helpers: Timestral native 90%/98% intervals OK")
+
+point = """CAST(tuple(5., NULL, NULL, []),
+    'Tuple(expected Float64, lower_bound Nullable(Float64), upper_bound Nullable(Float64),
+        quantiles Array(Tuple(level Float64, value Float64)))')"""
+for expression in ('aiForecastQuantile(point, 0.5)', 'aiForecastInterval(point, 0.8)'):
+    try:
+        query(expression)
+    except urllib.error.HTTPError as exc:
+        assert 'Requested quantile is not available' in exc.read().decode()
+    else:
+        raise AssertionError('SQL helper returned an unavailable point-forecast quantile')

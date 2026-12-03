@@ -29,6 +29,15 @@ def request(operation, **fields):
 
 
 forecast = request("forecast", horizon=4, inputs=[{"targets": [values]}])
+points = forecast["predictions"][0]["expected"][0]
+assert len(points) == 4 and all(map(math.isfinite, points))
+if model == "kumo-forecast":
+    assert forecast["interval_quantiles"] == []
+    udf_result = evaluate({"values": values, "horizon": 4}, "forecast", endpoint, key)
+    assert udf_result == [dict(expected=p, lower_bound=None, upper_bound=None, quantiles=[]) for p in points]
+    print("point forecast executable UDF client OK")
+    raise SystemExit(0)
+
 assert len(forecast["predictions"][0]["expected"][0]) == 4
 levels = forecast["predictions"][0]["quantile_levels"]
 assert all(q in levels for q in (0.1, 0.5, 0.9))

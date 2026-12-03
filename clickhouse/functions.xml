@@ -2,7 +2,7 @@
     <function>
         <type>executable_pool</type>
         <name>aiForecast</name>
-        <return_type>Array(Tuple(expected Float64, lower_bound Float64, upper_bound Float64, quantiles Array(Tuple(level Float64, value Float64))))</return_type>
+        <return_type>Array(Tuple(expected Float64, lower_bound Nullable(Float64), upper_bound Nullable(Float64), quantiles Array(Tuple(level Float64, value Float64))))</return_type>
         <argument><name>values</name><type>Array(Float64)</type></argument>
         <argument><name>horizon</name><type>UInt32</type></argument>
         <format>JSONEachRow</format>

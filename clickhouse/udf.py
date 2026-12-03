@@ -10,9 +10,12 @@ import urllib.request
 def evaluate(row, operation, endpoint, key):
     multivariate = operation == "multivariate"
     anomalies = operation == "anomalies"
+    model = os.environ.get("TIMESERIES_MODEL", "timesfm-3.0")
     if operation not in ("forecast", "multivariate", "anomalies"):
         raise ValueError("unsupported UDF operation")
     if multivariate:
+        if model == "kumo-forecast":
+            raise ValueError("kumo-forecast supports aiForecast only")
         targets = row["targets"]
         item = {
             "targets": targets,
@@ -33,8 +36,8 @@ def evaluate(row, operation, endpoint, key):
                 item[name] = options.pop(name)
     else:
         options = {"horizon": row["horizon"]}
-    route = "anomalies" if anomalies else "forecast"
-    body = {"model": os.environ.get("TIMESERIES_MODEL", "timesfm-3.0"), "inputs": [item], **options}
+    route = "forecast" if multivariate else operation
+    body = {"model": model, "inputs": [item], **options}
     request = urllib.request.Request(
         endpoint.rstrip("/") + "/v1/timeseries/" + route,
         data=json.dumps(body, allow_nan=False).encode(),
