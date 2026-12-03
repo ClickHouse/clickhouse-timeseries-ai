@@ -87,7 +87,8 @@ for Kumo-Forecast. See the
 
 ```sh
 TIMESERIES_MODEL=kumo-anomaly docker compose up --build -d --wait --wait-timeout 1200
-docker compose exec -T clickhouse clickhouse-client --multiquery < examples/kumo_anomalies.sql
+docker compose exec -T clickhouse clickhouse-client --multiquery < examples/anomalies.sql
+docker compose exec -T clickhouse clickhouse-client --multiquery < examples/anomalies_multivariate.sql
 ```
 
 Use `aiDetectAnomalies(values, '{}')` for one signal, or
