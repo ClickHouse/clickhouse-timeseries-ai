@@ -341,7 +341,7 @@ For Chronos-3 on the host, set `TIMESERIES_API_KEY` as above and run:
 
 ```sh
 export CHRONOS_REVISION=2e83f1493447bff4ff28c9e810298afca3d52273
-uv run --frozen --extra chronos python server/serve.py --model chronos-3
+uv run --frozen python server/serve.py --model chronos-3
 ```
 
 Use `--model timesfm-3.0` to select TimesFM explicitly, or `--help` to list
@@ -371,7 +371,7 @@ Unit tests do not download pretrained weights. They test the adapters and startu
 selection, including real Timestral and Chronos pipelines initialized with synthetic weights:
 
 ```sh
-uv run --frozen --extra chronos python tests/run.py
+uv run --frozen python tests/run.py
 ```
 
 Against the running Compose stack, verify the actual model and UDF HTTP client:

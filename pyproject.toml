@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Time Series Foundation Model forecasting and anomaly detection with ClickHouse"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+  "chronos-forecasting==3.0.0",
   "timesfm[torch]==3.0.2",
   "timestral @ https://github.com/mistralai/timestral/archive/a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff.tar.gz",
   "torch==2.14.1",
@@ -11,9 +12,6 @@ dependencies = [
   "starlette>=1.3.1,<2",
   "uvicorn>=0.34,<1",
 ]
-
-[project.optional-dependencies]
-chronos = ["chronos-forecasting==3.0.0"]
 
 [dependency-groups]
 dev = ["httpx>=0.28,<1"]

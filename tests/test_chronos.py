@@ -1,6 +1,5 @@
 import os
 import unittest
-from importlib.util import find_spec
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -45,7 +44,6 @@ class ChronosTests(unittest.TestCase):
         for index, name in enumerate(("lower_bound", "expected", "upper_bound"), 1):
             self.assertEqual(prediction[name], cube[:, index, :].tolist())
 
-    @unittest.skipUnless(find_spec("chronos"), "install the chronos extra for SDK inference")
     def test_real_pipeline_without_weights_download(self):
         from chronos.chronos3 import Chronos3Config, Chronos3Model, Chronos3Pipeline
         from engine import Engine
