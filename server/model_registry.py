@@ -6,7 +6,7 @@ import re
 from engine import Engine
 
 PREFIXES = {"timesfm-3.0": "TIMESFM", "timestral-209m": "TIMESTRAL", "kumo-forecast": "KUMO",
-            "kumo-anomaly": "KUMO_ANOMALY"}
+            "kumo-anomaly": "KUMO_ANOMALY", "chronos-3": "CHRONOS"}
 MODEL_NAMES = tuple(PREFIXES)
 
 
@@ -23,6 +23,14 @@ def load_engine(model_name="timesfm-3.0"):
         return ReconstructionEngine.load(revision)
 
     device = os.environ.get(prefix + "_DEVICE", "cpu")
+    if model_name == "chronos-3":
+        from chronos import Chronos3Pipeline
+
+        pipeline = Chronos3Pipeline.from_pretrained(
+            "amazon/chronos-3-tiny", revision=revision, device_map=device,
+        )
+        return Engine(ChronosModel(pipeline), revision, model_name)
+
     if model_name == "kumo-forecast":
         from nvidia_forecast import KumoModel
         return Engine(KumoModel.load(revision, device), revision, model_name)
@@ -44,6 +52,40 @@ def load_engine(model_name="timesfm-3.0"):
         device=device,
     )
     return Engine(TimesFMModel(TimesFM3Evaluator(config)), revision)
+
+
+class ChronosModel:
+    def __init__(self, pipeline):
+        self.pipeline = pipeline
+
+    def predict(self, item, horizon):
+        import numpy as np
+
+        target = np.asarray(item["targets"], dtype=np.float32)
+        past = {f"past_{i}": np.asarray(row, dtype=np.float32)
+                for i, row in enumerate(item.get("past_covariates", []))}
+        future = {}
+        for i, row in enumerate(item.get("future_covariates", [])):
+            # Chronos matches a known feature's history and forecast by name.
+            values = np.asarray(row, dtype=np.float32)
+            past[f"known_{i}"] = values[:target.shape[1]]
+            future[f"known_{i}"] = values[target.shape[1]:]
+
+        forecast, = self.pipeline.predict(
+            [{"target": target, "past_covariates": past, "future_covariates": future}],
+            prediction_length=horizon, symmetric_averaging=False, clip_nonnegative=False,
+            snap_integers=False,
+        )
+        # Chronos: [target, quantile, step]; service: [target, step, quantile].
+        quantiles = forecast.transpose(1, 2)
+        levels = self.pipeline.quantiles
+        return {
+            "expected": quantiles[:, :, levels.index(0.5)].tolist(),
+            "lower_bound": quantiles[:, :, levels.index(0.1)].tolist(),
+            "upper_bound": quantiles[:, :, levels.index(0.9)].tolist(),
+            "quantile_levels": levels,
+            "quantiles": quantiles.tolist(),
+        }
 
 
 class TimesFMModel:

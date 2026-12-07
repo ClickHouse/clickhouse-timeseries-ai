@@ -12,6 +12,9 @@ dependencies = [
   "uvicorn>=0.34,<1",
 ]
 
+[project.optional-dependencies]
+chronos = ["chronos-forecasting==3.0.0"]
+
 [dependency-groups]
 dev = ["httpx>=0.28,<1"]
 

@@ -1,6 +1,6 @@
 # Time-series foundation models in ClickHouse
 
-Run TimesFM 3.0 or Timestral-209M locally and call it from ClickHouse SQL for zero-shot forecasting,
+Run TimesFM 3.0, Timestral-209M, or Chronos-3 locally and call it from ClickHouse SQL for zero-shot forecasting,
 multivariate forecasting, and historical anomaly detection. No per-series training,
 cloud account, internal gateway, or hosted inference service is required.
 NVIDIA Kumo-Forecast is also available for univariate point forecasts, and
@@ -65,6 +65,15 @@ recreate the services with the same command. Cached weights for both models are
 retained. SQL function names, arguments, output tuple types, and anomaly options
 do not change; there is no per-query model selection or trailing params argument.
 
+For Chronos-3, the demo uses Amazon's [pinned Tiny checkpoint](https://huggingface.co/amazon/chronos-3-tiny/tree/2e83f1493447bff4ff28c9e810298afca3d52273) (25M parameters, Apache-2.0) for CPU inference:
+
+```sh
+TIMESERIES_MODEL=chronos-3 docker compose up --build -d --wait --wait-timeout 1200
+docker compose exec -T clickhouse clickhouse-client --multiquery < examples/multivariate.sql
+```
+
+It supports numeric targets, past-only and known-future covariates, and causal anomaly scoring. Text steering is not exposed.
+
 For a Kumo point forecast:
 
 ```sh
@@ -73,8 +82,8 @@ docker compose exec -T clickhouse clickhouse-client --query \
   'SELECT arrayMap(p -> p.expected, aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)))'
 ```
 
-The same `aiForecast(values, horizon)` call works on all three backends. Select
-`p.expected` for the native point forecast from Kumo or the median from TimesFM/Timestral. Kumo uses
+The same `aiForecast(values, horizon)` call works on all four forecasting backends. Select
+`p.expected` for the native point forecast from Kumo or the median from the other models. Kumo uses
 the [pinned NVIDIA checkpoint](https://huggingface.co/nvidia/Kumo-Forecast/tree/402caa11b7ff585141e912c6743026141f648892)
 and bundled standardizer with the [official NVIDIA Kumo-TS SDK](https://github.com/NVIDIA/Kumo-TS/tree/ad459475d1302fc8365e7117e39837a8ecb6a7e3/Kumo-Forecast).
 Its MOMENT encoder uses only the pinned `AutonLab/MOMENT-1-large` architecture config;
@@ -138,7 +147,7 @@ ClickHouse SQL → Python executable UDF → local HTTP service → selected mod
 
 SQL constructs ordered numerical arrays. The UDF sends one HTTP request per row.
 The HTTP service validates inputs, runs the model, and returns point forecasts
-and any native quantiles. Historical scoring with TimesFM or Timestral
+and any native quantiles. Historical scoring with TimesFM, Timestral, or Chronos-3
 forecasts held-out observations from earlier
 history, then compares the forecasts with actual values. It does not train a model.
 
@@ -168,7 +177,8 @@ of named tuples `(expected, lower_bound, upper_bound, quantiles)`, one tuple per
 future step. `quantiles` is `Array(Tuple(level Float64, value Float64))` and contains
 all native levels returned by the same model call: nine levels (q10 through q90)
 for TimesFM, or 21 for Timestral (q1, q5, q10 through q90 in steps of five, q95, q99).
-The convenience fields remain the median and q10/q90 for either model.
+Chronos-3 returns 103 levels: every percentile from 1 to 99, plus 0.1%, 0.5%, 99.5%, and 99.9%.
+The convenience fields remain the median and q10/q90 for all three models.
 For Kumo, `expected` is the point forecast, both bounds are `NULL`, and `quantiles` is empty.
 **Type change:** `aiForecast` now declares both bounds as `Nullable(Float64)` for all backends.
 The arguments, `expected Float64`, quantile array type, and `aiForecastMultivariate` signature are unchanged.
@@ -192,7 +202,7 @@ one forecast array per target. For no covariates, use
 
 Anomaly output is aligned to the input history and contains
 `(expected, lower_bound, upper_bound, anomaly_score, is_anomaly)`. Options are a JSON
-string; use `'{}'` for defaults. For TimesFM and Timestral the options are:
+string; use `'{}'` for defaults. For TimesFM, Timestral, and Chronos-3 the options are:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -245,11 +255,11 @@ curl --fail-with-body -sS http://127.0.0.1:8091/v1/timeseries/forecast \
 
 Each `inputs` entry has `targets` shaped `[target][history_step]`, plus optional
 `past_covariates` and `future_covariates`. The required `model` field must match
-the server's startup selection: `"timesfm-3.0"`, `"timestral-209m"`, `"kumo-forecast"`, or `"kumo-anomaly"`.
+the server's startup selection: `"timesfm-3.0"`, `"timestral-209m"`, `"chronos-3"`, `"kumo-forecast"`, or `"kumo-anomaly"`.
 Kumo-Forecast accepts one target per input and no covariates on `/forecast`. It returns
 the same prediction fields, with `null` bounds and an empty quantile vector at each step;
 `quantile_levels` and `interval_quantiles` are empty arrays.
-For the Timestral server, replace the model value in `examples/forecast.json` when making
+For Timestral or Chronos-3, replace the model value in `examples/forecast.json` when making
 a direct HTTP request. The other request and response fields are unchanged.
 For anomaly requests, known-future covariates cover the submitted history only.
 Scoring options (`score_last_n`, `warmup`, `horizon`, and `threshold`) use the
@@ -327,11 +337,18 @@ export TIMESERIES_API_KEY=local-evaluation-only
 uv run --frozen python server/serve.py --model timestral-209m
 ```
 
+For Chronos-3 on the host, set `TIMESERIES_API_KEY` as above and run:
+
+```sh
+export CHRONOS_REVISION=2e83f1493447bff4ff28c9e810298afca3d52273
+uv run --frozen --extra chronos python server/serve.py --model chronos-3
+```
+
 Use `--model timesfm-3.0` to select TimesFM explicitly, or `--help` to list
 choices. The host server selects its model only through this argument; it does
 not read `TIMESERIES_MODEL`. Set `TIMESERIES_MODEL` to the matching name in any
-separately launched UDF client or smoke-test process. `TIMESFM_DEVICE` and
-`TIMESTRAL_DEVICE` configure their respective host adapters; Compose pins all three to CPU.
+separately launched UDF client or smoke-test process. `TIMESFM_DEVICE`, `TIMESTRAL_DEVICE`, and
+`CHRONOS_DEVICE` configure their respective host adapters; Compose uses CPU.
 
 For Kumo on the host, set `TIMESERIES_API_KEY` as above and run:
 
@@ -350,12 +367,11 @@ not a CUDA deployment. On macOS, the native PyTorch package also runs on CPU her
 
 ## Tests
 
-Unit tests do not download pretrained weights. They test both adapters, startup
-selection, and a tiny Timestral model initialized with synthetic weights:
+Unit tests do not download pretrained weights. They test the adapters and startup
+selection, including real Timestral and Chronos pipelines initialized with synthetic weights:
 
 ```sh
-uv sync --frozen
-uv run --frozen python tests/run.py
+uv run --frozen --extra chronos python tests/run.py
 ```
 
 Against the running Compose stack, verify the actual model and UDF HTTP client:
@@ -380,7 +396,7 @@ docker compose exec -T clickhouse clickhouse-client --multiquery < tests/smoke.s
 docker compose exec -T -e TIMESERIES_CLICKHOUSE_URL=http://127.0.0.1:8123 clickhouse python3 - < tests/check_helpers.py
 ```
 
-The SQL smoke is for TimesFM and Timestral; on either Kumo model use the Python
+The SQL smoke is for TimesFM, Timestral, and Chronos-3; on either Kumo model use the Python
 smoke or the corresponding SQL example above. The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
 and interval selection, multivariate
 forecasts with covariates, trailing anomaly scoring, historical scoring, and
