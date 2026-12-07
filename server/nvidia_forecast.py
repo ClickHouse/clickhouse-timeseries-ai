@@ -41,7 +41,7 @@ class KumoModel:
         # The DataFrame API requires a full context. Use the same SDK model and
         # scaler, with an explicit observation mask for shorter ClickHouse arrays.
         history = np.asarray(item['targets'][0][-CONTEXT:], dtype=np.float32)
-        x = torch.as_tensor(self.scaler.transform(history), device=self.device).reshape(1, 1, -1)
+        x = torch.as_tensor(self.scaler.transform(history), dtype=torch.float32, device=self.device).reshape(1, 1, -1)
         mask = torch.ones((1, len(history)), device=self.device, dtype=torch.long)
         x, mask = (pad(t, (CONTEXT - len(history), 0)) for t in (x, mask))
         parts = []

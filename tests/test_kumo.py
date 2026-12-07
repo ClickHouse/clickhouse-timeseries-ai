@@ -44,6 +44,11 @@ class KumoTests(unittest.TestCase):
         mask = self.backend.call_args.kwargs['input_mask']
         self.assertEqual(mask.tolist(), [[0] * 504 + [1] * 8])
 
+    def test_float64_scaler_output_reaches_model_as_float32(self):
+        self.engine.model.scaler.transform = lambda x: x.astype('float64')
+        self.engine.run(self.body, 'forecast')
+        self.assertEqual(self.backend.call_args.kwargs['x_enc'].dtype, torch.float32)
+
     def test_rollout_keeps_padding_masked(self):
         self.backend.return_value.forecast = torch.ones(1, 1, 72)
         result = self.engine.run({**self.body, 'horizon': 75}, 'forecast')
