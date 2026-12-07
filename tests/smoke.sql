@@ -1,6 +1,7 @@
 -- Run with clickhouse-client --multiquery. A failed assertion fails the query.
 WITH aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)) AS prediction
-SELECT throwIf(length(prediction) != 4 OR arrayExists(p -> NOT isFinite(p.expected) OR p.lower_bound > p.expected OR p.expected > p.upper_bound, prediction), 'invalid forecast');
+SELECT throwIf(length(prediction) != 4 OR arrayExists(p -> NOT isFinite(p.expected)
+    OR isNull(p.lower_bound) OR isNull(p.upper_bound) OR p.lower_bound > p.expected OR p.expected > p.upper_bound, prediction), 'invalid forecast');
 
 WITH aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)) AS prediction
 SELECT throwIf(arrayExists(p -> length(p.quantiles) NOT IN (9, 21)

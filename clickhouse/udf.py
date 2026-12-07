@@ -9,10 +9,19 @@ import urllib.request
 
 def evaluate(row, operation, endpoint, key):
     multivariate = operation == "multivariate"
-    anomalies = operation == "anomalies"
-    if operation not in ("forecast", "multivariate", "anomalies"):
+    joint = operation == "anomalies-multivariate"
+    anomalies = operation == "anomalies" or joint
+    model = os.environ.get("TIMESERIES_MODEL", "timesfm-3.0")
+    if operation not in ("forecast", "multivariate", "anomalies", "anomalies-multivariate"):
         raise ValueError("unsupported UDF operation")
-    if multivariate:
+    if joint and model != "kumo-anomaly":
+        raise ValueError("joint anomaly scoring requires kumo-anomaly")
+    if joint:
+        targets = row["targets"]
+        item = {"targets": targets}
+    elif multivariate:
+        if model == "kumo-forecast":
+            raise ValueError("kumo-forecast supports aiForecast only")
         targets = row["targets"]
         item = {
             "targets": targets,
@@ -24,9 +33,10 @@ def evaluate(row, operation, endpoint, key):
         item = {"targets": targets}
     if anomalies:
         options = json.loads(row["options"])
-        if not isinstance(options, dict) or set(options) - {
+        allowed = {"threshold_strategy"} if model == "kumo-anomaly" else {
             "horizon", "warmup", "score_last_n", "threshold", "past_covariates", "future_covariates",
-        }:
+        }
+        if not isinstance(options, dict) or set(options) - allowed:
             raise ValueError("unsupported anomaly options")
         for name in ("past_covariates", "future_covariates"):
             if name in options:
@@ -34,7 +44,7 @@ def evaluate(row, operation, endpoint, key):
     else:
         options = {"horizon": row["horizon"]}
     route = "anomalies" if anomalies else "forecast"
-    body = {"model": os.environ.get("TIMESERIES_MODEL", "timesfm-3.0"), "inputs": [item], **options}
+    body = {"model": model, "inputs": [item], **options}
     request = urllib.request.Request(
         endpoint.rstrip("/") + "/v1/timeseries/" + route,
         data=json.dumps(body, allow_nan=False).encode(),
@@ -55,7 +65,7 @@ def evaluate(row, operation, endpoint, key):
     rows = [
         [{name: result[name][channel][t] for name in fields}
          for t in range(len(result["expected"][channel]))]
-        for channel in range(len(targets))
+        for channel in range(1 if joint else len(targets))
     ]
     if route == "forecast":
         levels = result["quantile_levels"]

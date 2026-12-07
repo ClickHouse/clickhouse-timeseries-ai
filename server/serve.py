@@ -59,7 +59,7 @@ def create_app(engine):
 
 def main(argv=None):
     import argparse
-    from model import MODEL_NAMES, load_engine
+    from model_registry import MODEL_NAMES, load_engine
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=MODEL_NAMES, default="timesfm-3.0",

@@ -89,7 +89,7 @@ class AnomalyUDFTests(unittest.TestCase):
 
     def test_xml_keeps_the_existing_scalar_anomaly_signature(self):
         root = ET.parse(Path(__file__).resolve().parents[1] / "clickhouse" / "functions.xml").getroot()
-        self.assertEqual({f.findtext("name") for f in root}, {"aiForecast", "aiForecastMultivariate", "aiDetectAnomalies"})
+        self.assertEqual({f.findtext("name") for f in root}, {"aiForecast", "aiForecastMultivariate", "aiDetectAnomalies", "aiDetectAnomaliesMultivariate"})
         function = next(f for f in root if f.findtext("name") == "aiDetectAnomalies")
         self.assertEqual(function.findtext("command"), "timeseries_udf anomalies")
         self.assertEqual([(a.findtext("name"), a.findtext("type")) for a in function.findall("argument")], [
