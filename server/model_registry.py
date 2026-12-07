@@ -27,7 +27,7 @@ def load_engine(model_name="timesfm-3.0"):
         from chronos import Chronos3Pipeline
 
         pipeline = Chronos3Pipeline.from_pretrained(
-            "amazon/chronos-3-tiny", revision=revision, device_map=device,
+            "amazon/chronos-3-small", revision=revision, device_map=device,
         )
         return Engine(ChronosModel(pipeline), revision, model_name)
 

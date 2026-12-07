@@ -22,7 +22,7 @@ class ChronosTests(unittest.TestCase):
         ):
             engine = load_engine("chronos-3")
         module.Chronos3Pipeline.from_pretrained.assert_called_once_with(
-            "amazon/chronos-3-tiny", revision="a" * 40, device_map="cpu"
+            "amazon/chronos-3-small", revision="a" * 40, device_map="cpu"
         )
         self.assertEqual(engine.model_name, "chronos-3")
 

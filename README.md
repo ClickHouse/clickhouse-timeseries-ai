@@ -65,7 +65,7 @@ recreate the services with the same command. Cached weights for both models are
 retained. SQL function names, arguments, output tuple types, and anomaly options
 do not change; there is no per-query model selection or trailing params argument.
 
-For Chronos-3, the demo uses Amazon's [pinned Tiny checkpoint](https://huggingface.co/amazon/chronos-3-tiny/tree/2e83f1493447bff4ff28c9e810298afca3d52273) (25M parameters, Apache-2.0) for CPU inference:
+For Chronos-3, the demo uses Amazon's [pinned Small checkpoint](https://huggingface.co/amazon/chronos-3-small/tree/807c03969daac1d7048aa2af2b7dadcee11d4747) (156M parameters, 311 MB download, Apache-2.0) for CPU inference:
 
 ```sh
 TIMESERIES_MODEL=chronos-3 docker compose up --build -d --wait --wait-timeout 1200
@@ -340,7 +340,7 @@ uv run --frozen python server/serve.py --model timestral-209m
 For Chronos-3 on the host, set `TIMESERIES_API_KEY` as above and run:
 
 ```sh
-export CHRONOS_REVISION=2e83f1493447bff4ff28c9e810298afca3d52273
+export CHRONOS_REVISION=807c03969daac1d7048aa2af2b7dadcee11d4747
 uv run --frozen python server/serve.py --model chronos-3
 ```
 
