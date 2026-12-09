@@ -4,7 +4,7 @@ SELECT throwIf(length(prediction) != 4 OR arrayExists(p -> NOT isFinite(p.expect
     OR isNull(p.lower_bound) OR isNull(p.upper_bound) OR p.lower_bound > p.expected OR p.expected > p.upper_bound, prediction), 'invalid forecast');
 
 WITH aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)) AS prediction
-SELECT throwIf(arrayExists(p -> length(p.quantiles) NOT IN (9, 21)
+SELECT throwIf(arrayExists(p -> length(p.quantiles) NOT IN (9, 21, 103)
     OR aiForecastQuantile(p, 0.5) != p.expected
     OR aiForecastQuantile(p, 0.8) < p.expected
     OR aiForecastInterval(p, 0.8).lower_bound != p.lower_bound

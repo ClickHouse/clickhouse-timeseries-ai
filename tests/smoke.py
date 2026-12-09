@@ -55,6 +55,8 @@ if model == "timesfm-3.0":
     assert levels == [i / 10 for i in range(1, 10)]
 elif model == "timestral-209m":
     assert levels == [0.01, 0.05, *[i / 20 for i in range(2, 19)], 0.95, 0.99]
+elif model == "chronos-3":
+    assert levels == [0.001, 0.005, *[i / 100 for i in range(1, 100)], 0.995, 0.999]
 assert len(forecast["predictions"][0]["quantiles"][0][0]) == len(levels)
 multi = request("forecast", horizon=4, inputs=[{
     "targets": [values, [2 * x for x in values]],
