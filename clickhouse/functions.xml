@@ -1,6 +1,19 @@
 <functions>
     <function>
         <type>executable_pool</type>
+        <name>aiBacktest</name>
+        <return_type>Tuple(model String, model_revision String, horizon UInt32, windows UInt32, points UInt32, season_length UInt32, windows_won UInt32, mae Float64, rmse Float64, wape_pct Nullable(Float64), baseline_mae Float64, baseline_rmse Float64, baseline_wape_pct Nullable(Float64), mae_skill Nullable(Float64), coverage_80 Nullable(Float64), inference_ms Float64)</return_type>
+        <argument><name>values</name><type>Array(Float64)</type></argument>
+        <argument><name>options</name><type>String</type></argument>
+        <format>JSONEachRow</format>
+        <command>timeseries_udf backtest</command>
+        <execute_direct>true</execute_direct>
+        <pool_size>2</pool_size>
+        <command_read_timeout>195000</command_read_timeout>
+        <max_command_execution_time>200</max_command_execution_time>
+    </function>
+    <function>
+        <type>executable_pool</type>
         <name>aiForecast</name>
         <return_type>Array(Tuple(expected Float64, lower_bound Nullable(Float64), upper_bound Nullable(Float64), quantiles Array(Tuple(level Float64, value Float64))))</return_type>
         <argument><name>values</name><type>Array(Float64)</type></argument>

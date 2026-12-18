@@ -89,12 +89,25 @@ class AnomalyUDFTests(unittest.TestCase):
 
     def test_xml_keeps_the_existing_scalar_anomaly_signature(self):
         root = ET.parse(Path(__file__).resolve().parents[1] / "clickhouse" / "functions.xml").getroot()
-        self.assertEqual({f.findtext("name") for f in root}, {"aiForecast", "aiForecastMultivariate", "aiDetectAnomalies", "aiDetectAnomaliesMultivariate"})
+        self.assertEqual({f.findtext("name") for f in root}, {
+            "aiForecast", "aiForecastMultivariate", "aiDetectAnomalies", "aiDetectAnomaliesMultivariate", "aiBacktest",
+        })
         function = next(f for f in root if f.findtext("name") == "aiDetectAnomalies")
         self.assertEqual(function.findtext("command"), "timeseries_udf anomalies")
         self.assertEqual([(a.findtext("name"), a.findtext("type")) for a in function.findall("argument")], [
             ("values", "Array(Float64)"), ("options", "String")])
         self.assertTrue(function.findtext("return_type").startswith("Array(Tuple("))
+
+    def test_backtest_sql_signature(self):
+        root = ET.parse(Path(__file__).resolve().parents[1] / "clickhouse" / "functions.xml").getroot()
+        function = next(f for f in root if f.findtext("name") == "aiBacktest")
+        self.assertEqual(function.findtext("command"), "timeseries_udf backtest")
+        self.assertEqual([(a.findtext("name"), a.findtext("type")) for a in function.findall("argument")], [
+            ("values", "Array(Float64)"), ("options", "String")])
+        result = function.findtext("return_type")
+        self.assertTrue(result.startswith("Tuple("))
+        self.assertIn("mae_skill Nullable(Float64)", result)
+        self.assertIn("coverage_80 Nullable(Float64)", result)
 
 
 if __name__ == "__main__":

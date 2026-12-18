@@ -12,8 +12,10 @@ def evaluate(row, operation, endpoint, key):
     joint = operation == "anomalies-multivariate"
     anomalies = operation == "anomalies" or joint
     model = os.environ.get("TIMESERIES_MODEL", "timesfm-3.0")
-    if operation not in ("forecast", "multivariate", "anomalies", "anomalies-multivariate"):
+    if operation not in ("forecast", "multivariate", "anomalies", "anomalies-multivariate", "backtest"):
         raise ValueError("unsupported UDF operation")
+    if operation == "backtest" and model == "kumo-anomaly":
+        raise ValueError("backtest requires a forecasting model")
     if joint and model != "kumo-anomaly":
         raise ValueError("joint anomaly scoring requires kumo-anomaly")
     if joint:
@@ -21,7 +23,7 @@ def evaluate(row, operation, endpoint, key):
         item = {"targets": targets}
     elif multivariate:
         if model == "kumo-forecast":
-            raise ValueError("kumo-forecast supports aiForecast only")
+            raise ValueError("kumo-forecast does not support multivariate forecasts")
         targets = row["targets"]
         item = {
             "targets": targets,
@@ -31,19 +33,23 @@ def evaluate(row, operation, endpoint, key):
     else:
         targets = [row["values"]]
         item = {"targets": targets}
-    if anomalies:
+    if anomalies or operation == "backtest":
+        route = "anomalies" if anomalies else "backtest"
         options = json.loads(row["options"])
-        allowed = {"threshold_strategy"} if model == "kumo-anomaly" else {
-            "horizon", "warmup", "score_last_n", "threshold", "past_covariates", "future_covariates",
-        }
+        if operation == "backtest":
+            allowed = {"horizon", "windows", "season_length", "past_covariates", "future_covariates"}
+        elif model == "kumo-anomaly":
+            allowed = {"threshold_strategy"}
+        else:
+            allowed = {"horizon", "warmup", "score_last_n", "threshold", "past_covariates", "future_covariates"}
         if not isinstance(options, dict) or set(options) - allowed:
-            raise ValueError("unsupported anomaly options")
+            raise ValueError(f"unsupported {operation} options")
         for name in ("past_covariates", "future_covariates"):
             if name in options:
                 item[name] = options.pop(name)
     else:
+        route = "forecast"
         options = {"horizon": row["horizon"]}
-    route = "anomalies" if anomalies else "forecast"
     body = {"model": model, "inputs": [item], **options}
     request = urllib.request.Request(
         endpoint.rstrip("/") + "/v1/timeseries/" + route,
@@ -58,7 +64,10 @@ def evaluate(row, operation, endpoint, key):
         raw = response.read((4 << 20) + 1)
         if len(raw) > 4 << 20:
             raise ValueError("model service response exceeds size limit")
-        result = json.loads(raw)["predictions"][0]
+        payload = json.loads(raw)
+        result = payload["predictions"][0]
+    if operation == "backtest":
+        return {"model": payload["model"], "model_revision": payload["model_revision"], **result}
     fields = ["expected", "lower_bound", "upper_bound"]
     if route == "anomalies":
         fields += ["anomaly_score", "is_anomaly"]

@@ -1,4 +1,13 @@
 -- Run with clickhouse-client --multiquery. A failed assertion fails the query.
+-- Repeating the previous four samples on a unit ramp misses every point by four.
+WITH aiBacktest(arrayMap(i -> toFloat64(i), range(64)),
+    '{"horizon":4,"windows":2,"season_length":4}') AS score
+SELECT throwIf(score.points != 8 OR score.windows != 2 OR score.windows_won > 2
+    OR length(score.model_revision) != 40 OR NOT isFinite(score.mae)
+    OR score.baseline_mae != 4 OR score.baseline_rmse != 4 OR isNull(score.mae_skill)
+    OR abs(score.mae_skill - (1 - score.mae / 4)) > 1e-8
+    OR isNull(score.coverage_80) OR score.coverage_80 < 0 OR score.coverage_80 > 1, 'invalid backtest');
+
 WITH aiForecast(arrayMap(x -> 10.0 + sin(x / 5.0), range(64)), toUInt32(4)) AS prediction
 SELECT throwIf(length(prediction) != 4 OR arrayExists(p -> NOT isFinite(p.expected)
     OR isNull(p.lower_bound) OR isNull(p.upper_bound) OR p.lower_bound > p.expected OR p.expected > p.upper_bound, prediction), 'invalid forecast');

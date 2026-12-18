@@ -1,7 +1,7 @@
 # Time-series foundation models in ClickHouse
 
 Run TimesFM 3.0, Timestral-209M, or Chronos-3 locally and call it from ClickHouse SQL for zero-shot forecasting,
-multivariate forecasting, and historical anomaly detection. No per-series training,
+multivariate forecasting, rolling backtests, and historical anomaly detection. No per-series training,
 cloud account, internal gateway, or hosted inference service is required.
 NVIDIA Kumo-Forecast is also available for univariate point forecasts, and
 Kumo-Anomaly for retrospective anomaly detection across one or more signals.
@@ -31,10 +31,11 @@ volume. ClickHouse starts after the model is ready. If startup takes longer than
 20 minutes, inspect `docker compose logs model`; the wait command timing out does
 not remove the containers or cache.
 
-Run the blog-style forecast and anomaly examples:
+Run the forecast, backtest, and anomaly examples:
 
 ```sh
 docker compose exec -T clickhouse clickhouse-client --multiquery < examples/forecast.sql
+docker compose exec -T clickhouse clickhouse-client --multiquery < examples/backtest.sql
 docker compose exec -T clickhouse clickhouse-client --multiquery < examples/anomalies.sql
 docker compose exec -T clickhouse clickhouse-client --multiquery < examples/multivariate.sql
 ```
@@ -45,7 +46,7 @@ Or send SQL over HTTP:
 curl --fail-with-body -sS http://127.0.0.1:8125/ --data-binary @examples/forecast.sql
 ```
 
-All four executable UDFs and both SQL selection helpers are registered on first
+All five executable UDFs and both SQL selection helpers are registered on first
 startup. You do not need to create them manually. Inputs in these examples are synthetic, and inference
 results come from the real pretrained model, not stored outputs.
 
@@ -155,7 +156,7 @@ history, then compares the forecasts with actual values. It does not train a mod
 |---|---|
 | `compose.yaml` | CPU model service, ClickHouse, health checks, and persistent volumes |
 | `server/model_registry.py` | Pinned model selection and forecast adapters |
-| `server/engine.py` | Input bounds, forecasts, causal scoring, and usage counts |
+| `server/engine.py` | Input bounds, forecasts, backtests, causal scoring, and usage counts |
 | `server/serve.py` | Bearer authentication, body limit, and one active request |
 | `clickhouse/udf.py` | JSONEachRow HTTP client and named tuple output |
 | `clickhouse/functions.xml` | Executable UDF definitions |
@@ -168,6 +169,7 @@ history, then compares the forecasts with actual values. It does not train a mod
 ```sql
 aiForecast(values, horizon)
 aiForecastMultivariate(targets, horizon, past_covariates, future_covariates)
+aiBacktest(values, options_json)
 aiDetectAnomalies(values, options_json)
 aiDetectAnomaliesMultivariate(targets, options_json)  -- Kumo-Anomaly only
 ```
@@ -237,12 +239,83 @@ model receives numbers, not timestamps. Independent series belong in separate UD
 rows; related targets can share a multivariate input. A failed inference fails the
 query instead of returning apparently normal scores.
 
+### Does the model beat a simple baseline?
+
+`aiBacktest` returns one named tuple per series. For hourly data, compare three
+one-day forecasts against repeating the previous day. This example assumes
+`hourly` has exactly one row per service per hour, with no gaps. The query
+keeps the latest 8,192 observations per service and skips services with fewer
+than 96. This leaves at least 24 hours of history before the three 24-hour
+forecast windows.
+
+```sql
+WITH recent AS
+(
+    SELECT service, hour, value
+    FROM hourly
+    ORDER BY service, hour DESC
+    LIMIT 8192 BY service
+)
+SELECT service, score.mae, score.baseline_mae, score.windows_won,
+       round(100 * score.mae_skill, 1) AS mae_reduction_pct
+FROM
+(
+    SELECT service, aiBacktest(
+        arrayMap(p -> p.2, arraySort(p -> p.1, groupArray((hour, value)))),
+        '{"horizon":24,"windows":3,"season_length":24}'
+    ) AS score
+    FROM recent
+    GROUP BY service
+    HAVING count() >= 96
+)
+SETTINGS max_threads = 1;
+```
+
+[Run the self-contained example](examples/backtest.sql) to compare a growing
+series with one that repeats exactly every day. A positive `mae_skill` means
+the model reduced mean absolute error. A negative value favors the baseline.
+If the baseline was perfect, compare the two MAEs directly.
+
+Use `'{}'` for defaults. All lengths count observations.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `horizon` | 16 | Steps predicted together per window, 1–256 |
+| `windows` | 3 | Number of full, non-overlapping windows at the end of the series, 1–128 |
+| `season_length` | 1 | Repeat this many observations immediately preceding each window. Use 1 for the last value, 7 for weekly seasonality on daily data. |
+| `past_covariates`, `future_covariates` | `[]` | Feature arrays aligned with the complete input, as for historical anomaly scoring |
+
+The first forecast uses all observations before the final `windows * horizon`
+points. This initial history must contain at least `max(8, season_length)` points.
+Each subsequent forecast adds the actual observations from the previous window
+to its history. Only known-future features can extend into the window being
+scored. Supply only information available at forecast time. The baseline repeats
+the same historical season throughout each window, even for longer horizons.
+
+The result includes `model`, `model_revision`, `horizon`, `windows`, `season_length`,
+and `points` (the number scored). Errors are pooled over all scored points.
+
+| Field | Interpretation |
+|---|---|
+| `mae`, `rmse`, `baseline_mae`, `baseline_rmse` | Mean absolute and root mean squared errors in the series' units |
+| `wape_pct`, `baseline_wape_pct` | 100 × sum of absolute errors / sum of absolute actuals, or NULL for an all-zero holdout |
+| `mae_skill` | 1 − model MAE / baseline MAE, or NULL when baseline MAE is zero |
+| `windows_won` | Number of windows with strictly lower model MAE |
+| `coverage_80` | Fraction of actuals inside the inclusive q10–q90 bounds, or NULL for Kumo-Forecast |
+| `inference_ms` | Total time in milliseconds for model calls and output checks, excluding HTTP and SQL |
+
+Each window uses one call to the selected forecaster. Start with a few windows
+on CPU. To compare models, rerun on the same observations and options after
+switching models. Kumo-Forecast accepts no covariates. Kumo-Anomaly cannot
+forecast and rejects backtests.
+
 ## HTTP API
 
 The model service listens on `http://127.0.0.1:8091`. All inference routes require a bearer key:
 
 ```text
 POST /v1/timeseries/forecast
+POST /v1/timeseries/backtest
 POST /v1/timeseries/anomalies
 ```
 
@@ -261,8 +334,19 @@ the same prediction fields, with `null` bounds and an empty quantile vector at e
 `quantile_levels` and `interval_quantiles` are empty arrays.
 For Timestral or Chronos-3, replace the model value in `examples/forecast.json` when making
 a direct HTTP request. The other request and response fields are unchanged.
-For anomaly requests, known-future covariates cover the submitted history only.
-Scoring options (`score_last_n`, `warmup`, `horizon`, and `threshold`) use the
+For anomaly and backtest requests, known-future covariates cover the submitted history only.
+
+For `/backtest`, send one target per input. Put `horizon`, `windows`, and
+`season_length` at the top level and optional covariates inside each input.
+Each `predictions` entry holds the metrics for the corresponding input.
+The response includes `model`, `model_revision`, and `usage` at the top level.
+
+```json
+{"model":"timesfm-3.0","horizon":2,"windows":2,"season_length":2,
+ "inputs":[{"targets":[[1,2,1,2,1,2,1,2,2,4,3,-1]]}]}
+```
+
+For `/anomalies`, scoring options (`score_last_n`, `warmup`, `horizon`, and `threshold`) use the
 same names as the SQL JSON options and go at the request top level. Covariates
 belong inside each `inputs` entry. The point forecast and bounds are
 `[target][step]` matrices.
@@ -397,7 +481,7 @@ docker compose exec -T -e TIMESERIES_CLICKHOUSE_URL=http://127.0.0.1:8123 clickh
 ```
 
 The SQL smoke is for TimesFM, Timestral, and Chronos-3; on either Kumo model use the Python
-smoke or the corresponding SQL example above. The SQL smoke prints six zeroes on success. It checks forecasts, native quantile
+smoke or the corresponding SQL example above. The SQL smoke prints seven zeroes on success. It checks backtests, forecasts, native quantile
 and interval selection, multivariate
 forecasts with covariates, trailing anomaly scoring, historical scoring, and
 anomaly scoring with past-only and known-future features.

@@ -41,6 +41,12 @@ if model == "kumo-anomaly":
 forecast = request("forecast", horizon=4, inputs=[{"targets": [values]}])
 points = forecast["predictions"][0]["expected"][0]
 assert len(points) == 4 and all(map(math.isfinite, points))
+score = evaluate({"values": list(range(64)), "options": '{"horizon":4,"windows":2,"season_length":4}'},
+                 "backtest", endpoint, key)
+assert score["model"] == model and score["model_revision"] == forecast["model_revision"]
+assert score["points"] == 8 and score["baseline_mae"] == 4 and math.isfinite(score["mae"])
+assert score["coverage_80"] is None if model == "kumo-forecast" else 0 <= score["coverage_80"] <= 1
+print("rolling backtest OK")
 if model == "kumo-forecast":
     assert forecast["interval_quantiles"] == []
     udf_result = evaluate({"values": values, "horizon": 4}, "forecast", endpoint, key)
