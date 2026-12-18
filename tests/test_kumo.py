@@ -49,6 +49,16 @@ class KumoTests(unittest.TestCase):
         self.engine.run(self.body, 'forecast')
         self.assertEqual(self.backend.call_args.kwargs['x_enc'].dtype, torch.float32)
 
+    def test_point_only_backtest(self):
+        body = dict(self.body, windows=2, inputs=[dict(targets=[[1] * 12])])
+        result = self.engine.run(body, 'backtest')
+        scores, = result['predictions']
+        self.assertEqual(result['usage']['model_calls'], 2)
+        self.assertEqual(scores['mae'], 1.625)
+        self.assertIsNone(scores['coverage_80'])
+        self.assertIsNone(scores['mae_skill'])
+        self.assertEqual(result['interval_quantiles'], [])
+
     def test_rollout_keeps_padding_masked(self):
         self.backend.return_value.forecast = torch.ones(1, 1, 72)
         result = self.engine.run({**self.body, 'horizon': 75}, 'forecast')

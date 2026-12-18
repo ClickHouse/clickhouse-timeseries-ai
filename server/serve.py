@@ -26,7 +26,7 @@ def create_app(engine):
     async def infer(operation: str, request: Request):
         if not hmac.compare_digest(request.headers.get("authorization", ""), "Bearer " + token):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        if operation not in ("forecast", "anomalies"):
+        if operation not in ("forecast", "anomalies", "backtest"):
             return JSONResponse({"error": "unknown operation"}, status_code=404)
         raw = bytearray()
         async for chunk in request.stream():

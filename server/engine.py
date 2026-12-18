@@ -1,6 +1,7 @@
 """Bounded forecasting and causal historical scoring for the evaluation API."""
 
 import math
+from time import perf_counter
 
 MODEL = "timesfm-3.0"
 MAX_POINTS = 8192
@@ -41,6 +42,8 @@ def validate(body, operation, model_name=MODEL):
     allowed = {"model", "inputs", "horizon"}
     if operation == "anomalies":
         allowed |= {"score_last_n", "warmup", "threshold"}
+    elif operation == "backtest":
+        allowed |= {"windows", "season_length"}
     if set(body) - allowed:
         raise ValueError("unknown request field")
     horizon = integer(body.get("horizon", 16), "horizon", 1, MAX_HORIZON)
@@ -48,11 +51,18 @@ def validate(body, operation, model_name=MODEL):
     if not isinstance(inputs, list) or not 1 <= len(inputs) <= MAX_INPUTS:
         raise ValueError(f"inputs must contain 1 to {MAX_INPUTS} series")
     count = work = windows = 0
-    warmup = integer(body.get("warmup", 32), "warmup", 8, MAX_POINTS - 1)
-    last = integer(body.get("score_last_n", 0), "score_last_n", 0, MAX_POINTS)
+    season_length = None
+    if operation == "backtest":
+        season_length = integer(body.get("season_length", 1), "season_length", 1, MAX_POINTS)
+        last = horizon * integer(body.get("windows", 3), "windows", 1, MAX_WINDOWS)
+        warmup = max(8, season_length)
+    else:
+        warmup = integer(body.get("warmup", 32), "warmup", 8, MAX_POINTS - 1)
+        last = integer(body.get("score_last_n", 0), "score_last_n", 0, MAX_POINTS)
     threshold = body.get("threshold", 1.0)
     if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold <= 0:
         raise ValueError("threshold must be a finite positive number")
+    validated = []
     for item in inputs:
         if not isinstance(item, dict) or set(item) - {"targets", "past_covariates", "future_covariates"}:
             raise ValueError("each input must contain targets and optional covariates")
@@ -60,7 +70,7 @@ def validate(body, operation, model_name=MODEL):
         size = len(targets[0])
         integer(size, "history length", 8, MAX_POINTS)
         past = matrix(item.get("past_covariates", []), "past_covariates", size)
-        future_size = size if operation == "anomalies" else size + horizon
+        future_size = size + horizon if operation == "forecast" else size
         future = matrix(item.get("future_covariates", []), "future_covariates", future_size)
         channels = len(targets) + len(past) + len(future)
         if model_name == "kumo-forecast" and channels != 1:
@@ -69,20 +79,29 @@ def validate(body, operation, model_name=MODEL):
             raise ValueError(f"at most {MAX_CHANNELS} total channels per input")
         item_values = sum(len(c) for c in targets + past + future)
         count += item_values
-        if operation == "anomalies":
+        if operation == "forecast":
+            work += item_values
+            validated.append((item, size))
+            continue
+        if operation == "backtest":
+            if len(targets) != 1:
+                raise ValueError("backtest requires one target per input")
+            if size - last < warmup:
+                raise ValueError(f"backtest needs at least {warmup + last} observations "
+                                 f"({warmup} initial history and {last} held out)")
+        else:
             if size <= warmup:
                 raise ValueError("history must be longer than warmup")
             if last and last > size - warmup:
                 raise ValueError("score_last_n must leave at least warmup observations")
-            start = size - last if last else warmup
-            for offset in range(start, size, horizon):
-                work += offset * channels
-                windows += 1
-        else:
-            work += item_values
+        start = size - last if last else warmup
+        validated.append((item, start))
+        for offset in range(start, size, horizon):
+            work += offset * channels
+            windows += 1
     if count > MAX_VALUES or work > MAX_WORK or windows > MAX_WINDOWS:
         raise ValueError("request exceeds the total values or forecast-window work limit")
-    return inputs, horizon, warmup, last, float(threshold)
+    return validated, horizon, float(threshold), season_length
 
 
 def check_prediction(prediction, channels, horizon, require_quantiles=False):
@@ -119,52 +138,101 @@ def check_prediction(prediction, channels, horizon, require_quantiles=False):
                         raise RuntimeError("model returned inconsistent quantile summaries")
 
 
+def backtest_metrics(values, horizon, season_length, forecasts):
+    """Compare full, trailing forecast windows against the same seasonal baseline."""
+    errors, baseline_errors = [], []
+    covered = wins = 0
+    inference_ms = 0.0
+    for offset, prediction, elapsed_ms in forecasts:
+        inference_ms += elapsed_ms
+        actual = values[offset:offset + horizon]
+        # Repeat the last *observed* season, even when forecasting multiple seasons.
+        season = values[offset - season_length:offset]
+        expected = prediction["expected"][0]
+        window_errors = [abs(y - p) for y, p in zip(actual, expected, strict=True)]
+        naive_errors = [abs(y - season[t % season_length]) for t, y in enumerate(actual)]
+        wins += math.fsum(window_errors) < math.fsum(naive_errors)
+        errors.extend(window_errors)
+        baseline_errors.extend(naive_errors)
+        lower, upper = prediction["lower_bound"][0], prediction["upper_bound"][0]
+        if lower[0] is None:
+            covered = None
+        else:
+            covered += sum(lo <= y <= hi for lo, y, hi in zip(lower, actual, upper))
+
+    points = len(errors)
+    total = math.fsum(abs(y) for y in values[-points:])
+    error, baseline = math.fsum(errors), math.fsum(baseline_errors)
+    return {
+        "horizon": horizon, "windows": points // horizon, "points": points,
+        "season_length": season_length, "windows_won": wins,
+        "mae": error / points, "rmse": math.sqrt(math.fsum(e * e for e in errors) / points),
+        "wape_pct": 100 * error / total if total else None,
+        "baseline_mae": baseline / points,
+        "baseline_rmse": math.sqrt(math.fsum(e * e for e in baseline_errors) / points),
+        "baseline_wape_pct": 100 * baseline / total if total else None,
+        "mae_skill": 1 - error / baseline if baseline else None,
+        "coverage_80": covered / points if covered is not None else None,
+        "inference_ms": inference_ms,
+    }
+
+
 class Engine:
     def __init__(self, model, revision, model_name=MODEL):
         self.model = model
         self.revision = revision
         self.model_name = model_name
 
+    def _predict(self, item, horizon, usage, *, require_quantiles=False):
+        result = self.model.predict(item, horizon)
+        channels = len(item["targets"])
+        if self.model_name == "kumo-forecast":
+            values = result["expected"]
+            if len(values) != 1 or len(values[0]) != horizon or not all(map(math.isfinite, values[0])):
+                raise RuntimeError("model returned an invalid point forecast")
+            result.update(lower_bound=[[None] * horizon], upper_bound=[[None] * horizon],
+                          quantile_levels=[], quantiles=[[[] for _ in range(horizon)]])
+        else:
+            check_prediction(result, channels, horizon, require_quantiles=require_quantiles)
+        usage["model_calls"] += 1
+        usage["input_values"] += sum(len(c) for rows in item.values() for c in rows)
+        usage["output_values"] += channels * horizon
+        return result
+
+    def _historical_forecasts(self, item, start, horizon, usage):
+        size = len(item["targets"][0])
+        for offset in range(start, size, horizon):
+            steps = min(horizon, size - offset)
+            window = {"targets": [c[:offset] for c in item["targets"]]}
+            for name in ("past_covariates", "future_covariates"):
+                end = offset if name == "past_covariates" else offset + steps
+                window[name] = [c[:end] for c in item.get(name, [])]
+            before = perf_counter()
+            prediction = self._predict(window, steps, usage)
+            yield offset, prediction, (perf_counter() - before) * 1000
+
     def run(self, body, operation):
-        if operation not in ("forecast", "anomalies"):
+        if operation not in ("forecast", "anomalies", "backtest"):
             raise ValueError("unknown operation")
         point_only = self.model_name == "kumo-forecast"
         if point_only and operation == "anomalies":
             raise ValueError("kumo-forecast does not support anomaly scoring")
-        inputs, horizon, warmup, last, threshold = validate(body, operation, self.model_name)
+        inputs, horizon, threshold, season_length = validate(body, operation, self.model_name)
         predictions = []
-        calls = input_values = output_values = 0
-        for item in inputs:
+        usage = {"model_calls": 0, "input_values": 0, "output_values": 0}
+        for item, start in inputs:
             targets = item["targets"]
             channels, size = len(targets), len(targets[0])
-            if operation != "anomalies":
-                result = self.model.predict(item, horizon)
-                if point_only:
-                    values = result["expected"]
-                    if len(values) != 1 or len(values[0]) != horizon or not all(map(math.isfinite, values[0])):
-                        raise RuntimeError("model returned an invalid point forecast")
-                    result.update(lower_bound=[[None] * horizon], upper_bound=[[None] * horizon],
-                                  quantile_levels=[], quantiles=[[[] for _ in range(horizon)]])
-                else:
-                    check_prediction(result, channels, horizon, require_quantiles=True)
-                calls += 1
-                input_values += sum(len(c) for c in targets + item.get("past_covariates", []) + item.get("future_covariates", []))
-                output_values += channels * horizon
+            if operation == "forecast":
+                result = self._predict(item, horizon, usage, require_quantiles=True)
+            elif operation == "backtest":
+                forecasts = self._historical_forecasts(item, start, horizon, usage)
+                result = backtest_metrics(targets[0], horizon, season_length, forecasts)
             else:
-                start = size - last if last else warmup
                 result = {name: [[None] * size for _ in targets] for name in ("expected", "lower_bound", "upper_bound", "anomaly_score")}
                 result["is_anomaly"] = [[False] * size for _ in targets]
-                for offset in range(start, size, horizon):
-                    steps = min(horizon, size - offset)
-                    window = {"targets": [c[:offset] for c in targets]}
-                    for name in ("past_covariates", "future_covariates"):
-                        end = offset if name == "past_covariates" else offset + steps
-                        window[name] = [c[:end] for c in item.get(name, [])]
-                    pred = self.model.predict(window, steps)
-                    check_prediction(pred, channels, steps)
-                    calls += 1
-                    input_values += sum(len(c) for rows in window.values() for c in rows)
-                    output_values += channels * steps
+                for offset, pred, _ in self._historical_forecasts(item, start, horizon, usage):
+                    steps = len(pred["expected"][0])
                     for c in range(channels):
                         for t in range(steps):
                             index = offset + t
@@ -184,5 +252,5 @@ class Engine:
             "operation": operation,
             "interval_quantiles": [] if point_only else [0.1, 0.9],
             "predictions": predictions,
-            "usage": {"model_calls": calls, "input_values": input_values, "output_values": output_values},
+            "usage": usage,
         }
