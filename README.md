@@ -243,9 +243,19 @@ query instead of returning apparently normal scores.
 
 `aiBacktest` returns one named tuple per series. For hourly data, compare three
 one-day forecasts against repeating the previous day. This example assumes
-`hourly` has exactly one row per service per hour, with no gaps.
+`hourly` has exactly one row per service per hour, with no gaps. The query
+keeps the latest 8,192 observations per service and skips services with fewer
+than 96. This leaves at least 24 hours of history before the three 24-hour
+forecast windows.
 
 ```sql
+WITH recent AS
+(
+    SELECT service, hour, value
+    FROM hourly
+    ORDER BY service, hour DESC
+    LIMIT 8192 BY service
+)
 SELECT service, score.mae, score.baseline_mae, score.windows_won,
        round(100 * score.mae_skill, 1) AS mae_reduction_pct
 FROM
@@ -254,8 +264,9 @@ FROM
         arrayMap(p -> p.2, arraySort(p -> p.1, groupArray((hour, value)))),
         '{"horizon":24,"windows":3,"season_length":24}'
     ) AS score
-    FROM hourly
+    FROM recent
     GROUP BY service
+    HAVING count() >= 96
 )
 SETTINGS max_threads = 1;
 ```
